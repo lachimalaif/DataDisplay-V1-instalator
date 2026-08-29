@@ -778,7 +778,7 @@ const CountryEntry countries[] = {
   {"SK", "Slovakia", slovakCities, 10},
   {"US", "United States", unitedStatesCities, 15},
 };
-const int COUNTRIES_COUNT = 12;
+const int COUNTRIES_COUNT = sizeof(countries) / sizeof(countries[0]);
 
 uint16_t getBgColor() { 
   if (themeMode == 0) return isWhiteTheme ? TFT_WHITE : TFT_BLACK;
@@ -1137,8 +1137,15 @@ bool lookupCityNominatim(String cityName, String countryHint) {
           Serial.println("[LOOKUP-CITY-NOM] FOUND " + lookupCity + " Lat " + String(lat, 4) + ", Lon " + String(lon, 4));
           
           // Zavoláme detekci zóny s nalezenými souřadnicemi
-          detectTimezoneFromCoords(lat, lon, countryHint);
-          
+          bool tzOk = detectTimezoneFromCoords(lat, lon, countryHint);
+          if (!tzOk) {
+            // timeapi.io selhalo: máme souřadnice (počasí funguje), ale ne
+            // spolehlivé pásmo. Neaplikujeme zastaralé lookup* globály —
+            // ponecháme aktuálně aktivní zónu, ať se čas nezmění nečekaně.
+            lookupTimezone  = selectedTimezone;
+            lookupGmtOffset = gmtOffset_sec;
+            lookupDstOffset = daylightOffset_sec;
+          }
           Serial.println("[LOOKUP-CITY-NOM] Timezone set " + lookupTimezone);
           http.end();
           return true;
@@ -1332,8 +1339,9 @@ http.begin("http://ip-api.com/json?fields=status,city,timezone,lat,lon");
       }
       // Detekce POSIX TZ přes timeapi.io podle souřadnic (funguje kdekoliv na světě)
       if (detectedLat != 0.0 || detectedLon != 0.0) {
-        detectTimezoneFromCoords(detectedLat, detectedLon, selectedCountry);
-        Serial.println("[AUTO] POSIX TZ from timeapi.io: " + posixTZ);
+        bool tzOk = detectTimezoneFromCoords(detectedLat, detectedLon, selectedCountry);
+        Serial.println(tzOk ? "[AUTO] POSIX TZ from timeapi.io: " + posixTZ
+                            : "[AUTO] TZ detect failed, keeping current TZ: " + posixTZ);
       } else {
         posixTZ = ianaToPostfixTZ(detectedTimezone);
         Serial.println("[AUTO] POSIX TZ from lookup table (no coords): " + posixTZ);
