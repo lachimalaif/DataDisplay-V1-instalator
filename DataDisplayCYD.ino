@@ -483,6 +483,7 @@ bool namedayValid = false;
 
 String countryToISO(String country) {
   country.toLowerCase();
+  if (country.indexOf("argentin") >= 0) return "AR";
   if (country.indexOf("czech") >= 0) return "CZ";
   if (country.indexOf("slovak") >= 0) return "SK";
   if (country.indexOf("german") >= 0) return "DE";
@@ -593,6 +594,19 @@ struct CityEntry {
   const char* timezone;
   int gmtOffset;
   int dstOffset;
+};
+
+const CityEntry argentinaCities[] = {
+  {"Buenos Aires", "America/Argentina/Buenos_Aires", -10800, 0},
+  {"Cordoba", "America/Argentina/Cordoba", -10800, 0},
+  {"Rosario", "America/Argentina/Cordoba", -10800, 0},
+  {"Mendoza", "America/Argentina/Mendoza", -10800, 0},
+  {"La Plata", "America/Argentina/Buenos_Aires", -10800, 0},
+  {"Mar del Plata", "America/Argentina/Buenos_Aires", -10800, 0},
+  {"San Miguel de Tucuman", "America/Argentina/Tucuman", -10800, 0},
+  {"Salta", "America/Argentina/Salta", -10800, 0},
+  {"Santa Fe", "America/Argentina/Cordoba", -10800, 0},
+  {"San Juan", "America/Argentina/San_Juan", -10800, 0},
 };
 
 const CityEntry czechCities[] = {
@@ -751,6 +765,7 @@ struct CountryEntry {
 };
 
 const CountryEntry countries[] = {
+  {"AR", "Argentina", argentinaCities, 10},
   {"AT", "Austria", austriaCities, 10},
   {"AU", "Australia", australiaCities, 10},
   {"CN", "China", chinaCities, 10},
@@ -763,7 +778,7 @@ const CountryEntry countries[] = {
   {"SK", "Slovakia", slovakCities, 10},
   {"US", "United States", unitedStatesCities, 15},
 };
-const int COUNTRIES_COUNT = 11;
+const int COUNTRIES_COUNT = sizeof(countries) / sizeof(countries[0]);
 
 uint16_t getBgColor() { 
   if (themeMode == 0) return isWhiteTheme ? TFT_WHITE : TFT_BLACK;
@@ -961,14 +976,10 @@ bool lookupCountryGeonames(String countryName) {
 // ============================================
 // OPRAVA 1: Získání Timezone z API (pro celý svět)
 // ============================================
-void detectTimezoneFromCoords(float lat, float lon, String countryHint) {
+bool detectTimezoneFromCoords(float lat, float lon, String countryHint) {
   if (WiFi.status() != WL_CONNECTED) {
-    Serial.println("[TZ-AUTO] WiFi not connected, using fallback");
-    lookupTimezone = "Europe/Prague";
-    lookupGmtOffset = 3600;
-    lookupDstOffset = 3600;
-    posixTZ = "CET-1CEST,M3.5.0,M10.5.0/3";
-    return;
+    Serial.println("[TZ-AUTO] WiFi not connected, keeping current TZ: " + posixTZ);
+    return false;
   }
 
   Serial.println("[TZ-AUTO] Detecting timezone via timeapi.io for: " + String(lat, 4) + ", " + String(lon, 4));
@@ -1047,7 +1058,7 @@ void detectTimezoneFromCoords(float lat, float lon, String countryHint) {
       posixTZ = newPosix;
       Serial.println("[TZ-AUTO] POSIX TZ set to: " + posixTZ);
       http.end();
-      return;
+      return true;
 
     } else {
       Serial.println("[TZ-AUTO] JSON Error: " + String(error.c_str()));
@@ -1057,24 +1068,12 @@ void detectTimezoneFromCoords(float lat, float lon, String countryHint) {
   }
   http.end();
 
-  // Fallback pokud timeapi.io selže
-  Serial.println("[TZ-AUTO] timeapi.io failed, using basic fallback");
-  if (countryHint == "United Kingdom" || countryHint == "Ireland" || countryHint == "Portugal") {
-    lookupTimezone = "Europe/London"; lookupGmtOffset = 0; lookupDstOffset = 3600;
-    posixTZ = "GMT0BST,M3.5.0/1,M10.5.0";
-  } else if (countryHint == "China") {
-    lookupTimezone = "Asia/Shanghai"; lookupGmtOffset = 28800; lookupDstOffset = 0;
-    posixTZ = "CST-8";
-  } else if (countryHint == "Japan") {
-    lookupTimezone = "Asia/Tokyo"; lookupGmtOffset = 32400; lookupDstOffset = 0;
-    posixTZ = "JST-9";
-  } else if (countryHint.indexOf("America") >= 0 || countryHint == "United States" || countryHint == "Canada") {
-    lookupTimezone = "America/New_York"; lookupGmtOffset = -18000; lookupDstOffset = 3600;
-    posixTZ = "EST5EDT,M3.2.0,M11.1.0";
-  } else {
-    lookupTimezone = "Europe/Prague"; lookupGmtOffset = 3600; lookupDstOffset = 3600;
-    posixTZ = "CET-1CEST,M3.5.0,M10.5.0/3";
-  }
+  // OPRAVA: když timeapi.io selže, NEPŘEPISOVAT posixTZ napevno zadaným
+  // evropským defaultem (to způsobovalo skok hodin na CET / +1h u všech
+  // ne-evropských uživatelů). Ponecháme poslední známé dobré pásmo uložené
+  // v posixTZ a vrátíme false, aby volající věděl, že nemá nic měnit.
+  Serial.println("[TZ-AUTO] timeapi.io failed, keeping current TZ: " + posixTZ);
+  return false;
 }
 
 // ============================================
@@ -1138,8 +1137,15 @@ bool lookupCityNominatim(String cityName, String countryHint) {
           Serial.println("[LOOKUP-CITY-NOM] FOUND " + lookupCity + " Lat " + String(lat, 4) + ", Lon " + String(lon, 4));
           
           // Zavoláme detekci zóny s nalezenými souřadnicemi
-          detectTimezoneFromCoords(lat, lon, countryHint);
-          
+          bool tzOk = detectTimezoneFromCoords(lat, lon, countryHint);
+          if (!tzOk) {
+            // timeapi.io selhalo: máme souřadnice (počasí funguje), ale ne
+            // spolehlivé pásmo. Neaplikujeme zastaralé lookup* globály —
+            // ponecháme aktuálně aktivní zónu, ať se čas nezmění nečekaně.
+            lookupTimezone  = selectedTimezone;
+            lookupGmtOffset = gmtOffset_sec;
+            lookupDstOffset = daylightOffset_sec;
+          }
           Serial.println("[LOOKUP-CITY-NOM] Timezone set " + lookupTimezone);
           http.end();
           return true;
@@ -1323,6 +1329,8 @@ http.begin("http://ip-api.com/json?fields=status,city,timezone,lat,lon");
                  detectedTimezone.indexOf("Brisbane") >= 0 || detectedTimezone.indexOf("Adelaide") >= 0 ||
                  detectedTimezone.indexOf("Perth") >= 0) {
         selectedCountry = "Australia";
+      } else if (detectedTimezone.indexOf("Argentina") >= 0 || detectedTimezone.indexOf("Buenos_Aires") >= 0) {
+        selectedCountry = "Argentina";
       } else {
         // Fallback pokud neznáme zónu
         if (selectedCountry == "") {
@@ -1331,8 +1339,9 @@ http.begin("http://ip-api.com/json?fields=status,city,timezone,lat,lon");
       }
       // Detekce POSIX TZ přes timeapi.io podle souřadnic (funguje kdekoliv na světě)
       if (detectedLat != 0.0 || detectedLon != 0.0) {
-        detectTimezoneFromCoords(detectedLat, detectedLon, selectedCountry);
-        Serial.println("[AUTO] POSIX TZ from timeapi.io: " + posixTZ);
+        bool tzOk = detectTimezoneFromCoords(detectedLat, detectedLon, selectedCountry);
+        Serial.println(tzOk ? "[AUTO] POSIX TZ from timeapi.io: " + posixTZ
+                            : "[AUTO] TZ detect failed, keeping current TZ: " + posixTZ);
       } else {
         posixTZ = ianaToPostfixTZ(detectedTimezone);
         Serial.println("[AUTO] POSIX TZ from lookup table (no coords): " + posixTZ);
@@ -2701,8 +2710,15 @@ String ianaToPostfixTZ(String iana) {
   if (iana.indexOf("Auckland") >= 0) {
     return "NZST-12NZDT,M9.5.0,M4.1.0/3";
   }
-  if (iana.indexOf("Sao_Paulo") >= 0 || iana.indexOf("Buenos_Aires") >= 0) {
-    return "BRT3";
+  if (iana.indexOf("Argentina") >= 0 || iana.indexOf("Buenos_Aires") >= 0) {
+    return "ART3"; 
+  }
+  if (iana.indexOf("Sao_Paulo") >= 0 || iana.indexOf("Fortaleza") >= 0 ||
+      iana.indexOf("Recife") >= 0 || iana.indexOf("Bahia") >= 0) {
+    return "BRT3"; 
+  }
+  if (iana.indexOf("Montevideo") >= 0) {
+    return "UYT3";
   }
   // Afrika
   if (iana.indexOf("Cairo") >= 0) {
@@ -2918,27 +2934,33 @@ void fetchWeatherData() {
     http.end();
   }
 
-  // KROK 1b: Obnova timezone z timeapi.io (každých 30 minut = při každém weather updatu)
-  // Tím se automaticky opraví DST přechody kdekoliv na světě
-  if (lat != 0.0 || lon != 0.0) {
+  // KROK 1b: Obnova timezone z timeapi.io — POUZE v automatickém režimu.
+  // V manuálním režimu ctíme pevný offset nastavený uživatelem a NIKDY ho
+  // nepřepisujeme (dřív se manuální nastavení po pár minutách přepsalo zpět).
+  // Navíc aplikujeme jen při ÚSPĚŠNÉ detekci (tzOk), aby výpadek timeapi.io
+  // neshodil hodiny na CET (+1h).
+  if (regionAutoMode && (lat != 0.0 || lon != 0.0)) {
     String oldPosix = posixTZ;
-    detectTimezoneFromCoords(lat, lon, selectedCountry);
-    // detectTimezoneFromCoords nastavila globální posixTZ
-    // Aplikujeme ji na hodiny ESP32
-    configTime(0, 0, ntpServer);
-    setenv("TZ", posixTZ.c_str(), 1);
-    tzset();
-    // Uložíme do flash pouze pokud se změnila (DST přechod)
-    if (posixTZ != oldPosix) {
-      Serial.println("[WEATHER] Timezone changed: " + oldPosix + " → " + posixTZ);
-      prefs.begin("sys", false);
-      prefs.putString("posixTZ", posixTZ);
-      prefs.putInt("gmt", lookupGmtOffset);
-      prefs.putInt("dst", lookupDstOffset);
-      prefs.end();
-      lastDay = -1; // Vynutí překreslení data/dne
+    bool tzOk = detectTimezoneFromCoords(lat, lon, selectedCountry);
+    if (tzOk) {
+      // detectTimezoneFromCoords nastavila globální posixTZ — aplikujeme ji
+      configTime(0, 0, ntpServer);
+      setenv("TZ", posixTZ.c_str(), 1);
+      tzset();
+      // Uložíme do flash pouze pokud se změnila (DST přechod)
+      if (posixTZ != oldPosix) {
+        Serial.println("[WEATHER] Timezone changed: " + oldPosix + " → " + posixTZ);
+        prefs.begin("sys", false);
+        prefs.putString("posixTZ", posixTZ);
+        prefs.putInt("gmt", lookupGmtOffset);
+        prefs.putInt("dst", lookupDstOffset);
+        prefs.end();
+        lastDay = -1; // Vynutí překreslení data/dne
+      } else {
+        Serial.println("[WEATHER] Timezone unchanged: " + posixTZ);
+      }
     } else {
-      Serial.println("[WEATHER] Timezone unchanged: " + posixTZ);
+      Serial.println("[WEATHER] TZ detection failed, keeping current TZ: " + posixTZ);
     }
   }
 
